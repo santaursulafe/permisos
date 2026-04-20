@@ -1,0 +1,658 @@
+	<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Control Escolar - Baño y Enfermería</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- html2pdf -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        @media print { .no-pdf { display: none !important; } }
+        .custom-scrollbar::-webkit-scrollbar { width: 4px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, query, onSnapshot, doc, addDoc, serverTimestamp, runTransaction, updateDoc, writeBatch, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // =========================================================================
+        // 1. REEMPLAZA ESTE BLOQUE CON TU CONFIGURACIÓN DE FIREBASE CONSOLE
+        // =========================================================================
+        const firebaseConfig = {
+         apiKey: "AIzaSyAtsbpZpwvHEddYXxbHY5SxSXFsvCvCuH0",
+  authDomain: "supersmisos.firebaseapp.com",
+  projectId: "supersmisos",
+  storageBucket: "supersmisos.firebasestorage.app",
+  messagingSenderId: "881170705731",
+  appId: "1:881170705731:web:5016d0c9af1f2fdd6613f6"
+        };
+        // =========================================================================
+
+        const APP_ID = "pases-escolares-v5-enfermeria";
+        const getCollectionPath = (name) => `/artifacts/${APP_ID}/public/data/${name}`;
+
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        // --- Utilidades ---
+        const getSafeDate = (ts) => {
+            if (!ts) return null;
+            if (ts instanceof Date) return ts;
+            if (typeof ts.toDate === 'function') return ts.toDate();
+            if (ts.seconds) return new Date(ts.seconds * 1000);
+            return new Date(ts);
+        };
+
+        const formatTime = (ts) => {
+            const d = getSafeDate(ts);
+            return d ? d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : '---';
+        };
+
+        const formatDate = (ts) => {
+            const d = getSafeDate(ts);
+            return d ? d.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '---';
+        };
+
+        // --- Componente Modal Genérico ---
+        const Modal = ({ isOpen, title, text, onConfirm, onCancel, confirmColor = "bg-rose-600" }) => {
+            if (!isOpen) return null;
+            return (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-in fade-in duration-200">
+                    <div className="bg-white rounded-[2rem] p-8 max-w-sm w-full shadow-2xl space-y-6 text-center">
+                        <h3 className="text-xl font-black uppercase italic tracking-tighter text-slate-800">{title}</h3>
+                        <p className="text-sm text-slate-500 leading-relaxed">{text}</p>
+                        <div className="flex gap-3 pt-2">
+                            <button onClick={onCancel} className="flex-1 py-4 rounded-2xl bg-slate-100 text-slate-500 font-bold uppercase text-xs hover:bg-slate-200">Cancelar</button>
+                            <button onClick={onConfirm} className={`flex-1 py-4 rounded-2xl text-white font-bold uppercase text-xs shadow-lg transition-transform active:scale-95 ${confirmColor}`}>Confirmar</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // --- Componente Modal Enfermería ---
+        const NurseModal = ({ isOpen, studentName, onConfirm, onCancel }) => {
+            const [reason, setReason] = useState('');
+            useEffect(() => { if (isOpen) setReason(''); }, [isOpen]);
+            if (!isOpen) return null;
+            
+            return (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-sm animate-in fade-in duration-200">
+                    <div className="bg-white rounded-[2.5rem] p-8 max-w-md w-full shadow-2xl space-y-6">
+                        <div className="space-y-2">
+                            <h3 className="text-2xl font-black uppercase italic tracking-tighter text-[#00cfb4]">Regreso de Enfermería</h3>
+                            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">ALUMNO: <span className="text-slate-700">{studentName}</span></p>
+                        </div>
+                        <div className="space-y-2 text-left">
+                            <label className="text-[10px] font-black text-slate-400 uppercase ml-4">Motivo de la Visita</label>
+                            <textarea 
+                                autoFocus
+                                className="w-full bg-slate-50 border-2 border-slate-100 p-4 rounded-2xl font-bold focus:outline-none focus:border-[#00cfb4] transition-all text-sm resize-none h-28"
+                                placeholder="Escribe el motivo, síntomas o tratamiento..."
+                                value={reason}
+                                onChange={e => setReason(e.target.value)}
+                            />
+                        </div>
+                        <div className="flex gap-3">
+                            <button onClick={onCancel} className="flex-1 py-4 rounded-2xl bg-slate-100 text-slate-500 font-bold uppercase text-xs hover:bg-slate-200">Cancelar</button>
+                            <button onClick={() => onConfirm(reason)} className={`flex-[2] py-4 rounded-2xl bg-[#00cfb4] text-white font-black uppercase text-xs shadow-lg shadow-[#00cfb4]/30 hover:bg-[#00a690] transition-all ${!reason.trim() ? 'opacity-50 cursor-not-allowed' : ''}`} disabled={!reason.trim()}>Guardar Regreso</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [db, setDb] = useState(null);
+            const [user, setUser] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [error, setError] = useState('');
+            
+            // Roles y Vistas
+            const [role, setRole] = useState(null); // 'admin', 'docente'
+            const [showAdminLogin, setShowAdminLogin] = useState(false);
+            const [adminPass, setAdminPass] = useState('');
+            const [view, setView] = useState('tracking');
+
+            // Datos
+            const [classes, setClasses] = useState([]);
+            const [students, setStudents] = useState([]);
+            const [logs, setLogs] = useState([]);
+            const [nurseLogs, setNurseLogs] = useState([]);
+
+            // Estados de la UI
+            const [reportCategory, setReportCategory] = useState('bathroom'); // 'bathroom', 'nursing'
+            const [reportTab, setReportTab] = useState('daily'); // 'daily', 'monthly'
+            const [selClassId, setSelClassId] = useState('');
+            const [editingId, setEditingId] = useState(null);
+            
+            const [modal, setModal] = useState({ open: false, title: '', text: '', action: null, color: '' });
+            const [nurseModal, setNurseModal] = useState({ open: false, student: null });
+            
+            const [newClassName, setNewClassName] = useState('');
+            const [bulkStudentList, setBulkStudentList] = useState('');
+            const [bulkTargetClass, setBulkTargetClass] = useState('');
+
+            const reportRef = useRef();
+
+            // Init Firebase
+            useEffect(() => {
+                const init = async () => {
+                    try {
+                        const app = initializeApp(firebaseConfig);
+                        const auth = getAuth(app);
+                        setDb(getFirestore(app));
+                        await signInAnonymously(auth);
+                        onAuthStateChanged(auth, (u) => { setUser(u); setLoading(false); });
+                    } catch (e) { setError('Firebase no configurado.'); setLoading(false); }
+                };
+                init();
+            }, []);
+
+            // Sync Database
+            useEffect(() => {
+                if (!user || !db) return;
+                const sync = (name, setter) => onSnapshot(query(collection(db, getCollectionPath(name))), (s) => setter(s.docs.map(d => ({ id: d.id, ...d.data() }))));
+                const u1 = sync('classes', setClasses);
+                const u2 = sync('students', setStudents);
+                const u3 = sync('logs', setLogs);
+                const u4 = sync('nurse_logs', setNurseLogs);
+                return () => { u1(); u2(); u3(); u4(); };
+            }, [user, db]);
+
+            // --- Lógica de Movimientos unificada ---
+            const handleMovement = async (student, targetArea, type, reason = '') => {
+                const ref = doc(db, getCollectionPath('students'), student.id);
+                try {
+                    await runTransaction(db, async (t) => {
+                        const snap = await t.get(ref);
+                        const now = new Date();
+                        const nextStatus = type === 'OUT' ? targetArea : 'IN';
+                        
+                        t.update(ref, { status: nextStatus, lastTime: now });
+                        
+                        let dur = null;
+                        if (type === 'IN' && snap.data().lastTime) {
+                            dur = Math.round((now - getSafeDate(snap.data().lastTime)) / 60000);
+                        }
+
+                        const colName = targetArea === 'NURSE' ? 'nurse_logs' : 'logs';
+                        const logData = {
+                            studentId: student.id, studentName: student.name, classId: student.classId,
+                            type: type, time: now, duration: dur
+                        };
+                        
+                        if (targetArea === 'NURSE' && type === 'IN') {
+                            logData.reason = reason;
+                        }
+
+                        t.set(doc(collection(db, getCollectionPath(colName))), logData);
+                    });
+                } catch (e) { setError('Error al registrar movimiento.'); }
+            };
+
+            const classMap = useMemo(() => classes.reduce((acc, c) => ({ ...acc, [c.id]: c.name }), {}), [classes]);
+
+            // Procesar Reportes Baño
+            const processedTrips = useMemo(() => {
+                const res = []; const open = {};
+                const sorted = [...logs].sort((a,b) => (getSafeDate(a.time)?.getTime() || 0) - (getSafeDate(b.time)?.getTime() || 0));
+                sorted.forEach(l => {
+                    if (l.type === 'OUT') open[l.studentId] = l;
+                    else if (l.type === 'IN' && open[l.studentId]) {
+                        res.push({ sid: l.studentId, name: l.studentName, classId: l.classId, start: open[l.studentId].time, end: l.time, dur: l.duration, outId: open[l.studentId].id, inId: l.id });
+                        delete open[l.studentId];
+                    }
+                });
+                Object.values(open).forEach(l => res.push({ sid: l.studentId, name: l.studentName, classId: l.classId, start: l.time, end: null, pending: true, outId: l.id }));
+                return res.sort((a,b) => (getSafeDate(b.start)?.getTime() || 0) - (getSafeDate(a.start)?.getTime() || 0));
+            }, [logs]);
+
+            // Procesar Reportes Enfermería
+            const processedNurseTrips = useMemo(() => {
+                const res = []; const open = {};
+                const sorted = [...nurseLogs].sort((a,b) => (getSafeDate(a.time)?.getTime() || 0) - (getSafeDate(b.time)?.getTime() || 0));
+                sorted.forEach(l => {
+                    if (l.type === 'OUT') open[l.studentId] = l;
+                    else if (l.type === 'IN' && open[l.studentId]) {
+                        res.push({ sid: l.studentId, name: l.studentName, classId: l.classId, start: open[l.studentId].time, end: l.time, dur: l.duration, reason: l.reason, outId: open[l.studentId].id, inId: l.id });
+                        delete open[l.studentId];
+                    }
+                });
+                Object.values(open).forEach(l => res.push({ sid: l.studentId, name: l.studentName, classId: l.classId, start: l.time, end: null, pending: true, reason: '', outId: l.id }));
+                return res.sort((a,b) => (getSafeDate(b.start)?.getTime() || 0) - (getSafeDate(a.start)?.getTime() || 0));
+            }, [nurseLogs]);
+
+            // Resúmenes Mensuales
+            const generateSummary = (tripsArray) => {
+                const stats = {};
+                const startM = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
+                tripsArray.filter(t => getSafeDate(t.start)?.getTime() >= startM).forEach(t => {
+                    if (!stats[t.sid]) stats[t.sid] = { name: t.name, count: 0, mins: 0, classId: t.classId };
+                    stats[t.sid].count++;
+                    if (!t.pending) stats[t.sid].mins += (t.dur || 0);
+                });
+                return Object.values(stats).sort((a,b) => b.count - a.count);
+            };
+
+            const monthlySummary = useMemo(() => generateSummary(processedTrips), [processedTrips]);
+            const monthlyNurseSummary = useMemo(() => generateSummary(processedNurseTrips), [processedNurseTrips]);
+
+            // Viajes combinados para el Docente (Baño + Enfermería)
+            const allTodayTrips = useMemo(() => {
+                const todayStr = formatDate(new Date());
+                const bath = processedTrips.filter(t => t.classId === selClassId && formatDate(t.start) === todayStr).map(t => ({...t, dest: 'BAÑO'}));
+                const nurse = processedNurseTrips.filter(t => t.classId === selClassId && formatDate(t.start) === todayStr).map(t => ({...t, dest: 'ENFERMERÍA'}));
+                return [...bath, ...nurse].sort((a,b) => (getSafeDate(b.start)?.getTime() || 0) - (getSafeDate(a.start)?.getTime() || 0));
+            }, [processedTrips, processedNurseTrips, selClassId]);
+
+
+            // --- Lógica de Login ---
+            const handleAdminAccess = () => {
+                if (adminPass === 'sufe2026') {
+                    setRole('admin');
+                    setAdminPass('');
+                    setShowAdminLogin(false);
+                    setError('');
+                } else {
+                    setError('Contraseña administrativa incorrecta.');
+                }
+            };
+
+            if (loading) return <div className="h-screen flex items-center justify-center font-black text-[#003d5b] animate-pulse uppercase tracking-widest text-xl">Cargando...</div>;
+
+            // Pantalla de Inicio
+            if (!role) {
+                return (
+                    <div className="h-screen flex items-center justify-center bg-[#003d5b] p-6">
+                        <div className="bg-white p-8 md:p-12 rounded-[3.5rem] shadow-2xl w-full max-w-md space-y-10 animate-in fade-in zoom-in duration-500">
+                            <div className="text-center space-y-3">
+                                <h1 className="text-4xl font-black italic tracking-tighter text-[#003d5b]">SISTEMA ESCOLAR</h1>
+                                <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.3em]">Gestión de Salidas Educativas</p>
+                            </div>
+
+                            {!showAdminLogin ? (
+                                <div className="space-y-4">
+                                    <button onClick={() => setRole('docente')} className="w-full bg-sky-600 text-white py-6 rounded-[2rem] font-black uppercase tracking-widest shadow-xl shadow-sky-100 hover:bg-sky-700 transition-all flex flex-col items-center gap-1">
+                                        <span>Entrar como Docente</span>
+                                        <span className="text-[9px] font-bold opacity-60">Acceso a Control de Aulas</span>
+                                    </button>
+                                    <button onClick={() => setShowAdminLogin(true)} className="w-full border-2 border-slate-100 text-slate-400 py-4 rounded-[2rem] font-bold uppercase text-[10px] tracking-widest hover:bg-slate-50 transition-all">
+                                        Acceso Administrador
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="space-y-6 animate-in slide-in-from-bottom duration-300">
+                                    <div className="space-y-2">
+                                        <label className="text-[10px] font-black text-slate-400 uppercase ml-5">Clave Maestra</label>
+                                        <input 
+                                            type="password" 
+                                            autoFocus
+                                            className="w-full bg-slate-50 border-2 border-slate-100 p-5 rounded-[2rem] font-black text-center text-xl focus:outline-none focus:border-rose-500 transition-all"
+                                            placeholder="••••••••"
+                                            value={adminPass}
+                                            onChange={e => setAdminPass(e.target.value)}
+                                            onKeyDown={e => e.key === 'Enter' && handleAdminAccess()}
+                                        />
+                                    </div>
+                                    <div className="flex gap-3">
+                                        <button onClick={() => setShowAdminLogin(false)} className="flex-1 py-4 font-bold text-slate-400 uppercase text-[10px] hover:bg-slate-50 rounded-2xl">Atrás</button>
+                                        <button onClick={handleAdminAccess} className="flex-[2] bg-rose-600 text-white py-4 rounded-2xl font-black uppercase text-xs shadow-lg shadow-rose-100 hover:bg-rose-700">Entrar</button>
+                                    </div>
+                                </div>
+                            )}
+                            {error && <div className="bg-rose-50 text-rose-600 p-4 rounded-2xl text-[9px] font-black uppercase text-center animate-pulse">{error}</div>}
+                        </div>
+                    </div>
+                );
+            }
+
+            // Datos actuales para la vista de reportes
+            const activeTrips = reportCategory === 'bathroom' ? processedTrips : processedNurseTrips;
+            const activeSummary = reportCategory === 'bathroom' ? monthlySummary : monthlyNurseSummary;
+
+            return (
+                <div className="min-h-screen pb-20">
+                    <Modal isOpen={modal.open} title={modal.title} text={modal.text} onConfirm={modal.action} onCancel={() => setModal({...modal, open:false})} confirmColor={modal.color} />
+                    <NurseModal isOpen={nurseModal.open} studentName={nurseModal.student?.name} onCancel={() => setNurseModal({open: false, student: null})} onConfirm={async (reason) => {
+                        await handleMovement(nurseModal.student, 'NURSE', 'IN', reason);
+                        setNurseModal({open: false, student: null});
+                    }} />
+
+                    <header className="bg-[#003d5b] text-white p-6 shadow-2xl flex justify-between items-center sticky top-0 z-50">
+                        <div className="flex flex-col">
+                            <h1 className="text-xl md:text-2xl font-black italic tracking-tighter uppercase leading-none">CONTROL ESCOLAR</h1>
+                            <span className="text-[8px] font-black uppercase tracking-[0.4em] opacity-40 mt-1">{role}</span>
+                        </div>
+                        <nav className="flex items-center gap-2 md:gap-4 overflow-x-auto no-scrollbar">
+                            <button onClick={() => setView('tracking')} className={`px-4 md:px-8 py-2 rounded-full font-bold text-[10px] md:text-xs uppercase transition-all whitespace-nowrap ${view === 'tracking' ? 'bg-white text-[#003d5b] shadow-lg' : 'hover:bg-[#002b40]'}`}>CONTROL</button>
+                            
+                            {role === 'admin' && (
+                                <>
+                                    <button onClick={() => setView('nursing')} className={`px-4 md:px-8 py-2 rounded-full font-bold text-[10px] md:text-xs uppercase transition-all whitespace-nowrap ${view === 'nursing' ? 'bg-white text-[#003d5b] shadow-lg' : 'hover:bg-[#002b40]'}`}>ENFERMERÍA</button>
+                                    <button onClick={() => setView('reports')} className={`px-4 md:px-8 py-2 rounded-full font-bold text-[10px] md:text-xs uppercase transition-all whitespace-nowrap ${view === 'reports' ? 'bg-white text-[#003d5b] shadow-lg' : 'hover:bg-[#002b40]'}`}>REPORTES</button>
+                                    <button onClick={() => setView('setup')} className={`p-2 rounded-full transition-all ${view === 'setup' ? 'bg-sky-100 text-[#003d5b]' : 'text-slate-300 hover:text-white'}`}>
+                                        <svg className="w-5 h-5 md:w-6 md:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                                    </button>
+                                </>
+                            )}
+                            <button onClick={() => { setRole(null); setView('tracking'); setSelClassId(''); }} className="p-2 text-rose-300 hover:bg-rose-500/10 rounded-full">
+                                <svg className="w-5 h-5 md:w-6 md:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+                            </button>
+                        </nav>
+                    </header>
+
+                    <main className="max-w-6xl mx-auto p-4 md:p-8">
+                        {error && <div className="bg-rose-500 text-white p-4 rounded-2xl mb-6 font-bold text-xs shadow-xl flex justify-between items-center"><span>{error}</span><button onClick={() => setError('')}>X</button></div>}
+
+                        {view === 'tracking' && (
+                            <div className="space-y-8 animate-in fade-in duration-300">
+                                <div className="bg-white p-6 rounded-[2.5rem] shadow-sm border border-slate-100 flex items-center justify-between">
+                                    <span className="font-bold text-slate-400 uppercase text-[10px] tracking-widest hidden sm:inline">Selector Aula:</span>
+                                    <select className="flex-1 sm:ml-4 p-4 border-2 border-slate-100 rounded-2xl font-black text-slate-800 focus:outline-none focus:border-sky-500 transition-colors" value={selClassId} onChange={e => setSelClassId(e.target.value)}>
+                                        <option value="">-- ELIGE UN SALÓN --</option>
+                                        {classes.sort((a,b)=>a.name.localeCompare(b.name)).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                    </select>
+                                </div>
+                                
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                                    {students.filter(s => s.classId === selClassId).sort((a,b) => a.name.localeCompare(b.name)).map(s => {
+                                        const isBath = s.status === 'OUT' || s.status === 'BATHROOM';
+                                        const isNurse = s.status === 'NURSE';
+                                        const isIn = s.status === 'IN';
+                                        
+                                        return (
+                                            <div key={s.id} className={`p-7 rounded-[3rem] border-2 flex flex-col justify-between min-h-[220px] transition-all duration-300 ${isBath ? 'bg-rose-50 border-rose-200 shadow-lg shadow-rose-100' : isNurse ? 'bg-[#00cfb4]/10 border-[#00cfb4]/30 shadow-lg shadow-[#00cfb4]/20' : 'bg-white border-slate-100 shadow-sm'}`}>
+                                                <div>
+                                                    <div className="font-black text-2xl text-slate-800 uppercase tracking-tight break-words leading-none">{s.name}</div>
+                                                    <div className={`mt-3 inline-block px-4 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest text-white ${isBath ? 'bg-rose-500 animate-pulse' : isNurse ? 'bg-[#00cfb4] animate-pulse' : 'bg-emerald-500'}`}>
+                                                        {isBath ? `EN BAÑO: ${formatTime(s.lastTime)}` : isNurse ? `EN ENFERMERÍA: ${formatTime(s.lastTime)}` : 'EN CLASE'}
+                                                    </div>
+                                                </div>
+                                                <div className="mt-6 flex gap-2">
+                                                    {isIn && (
+                                                        <>
+                                                            <button onClick={() => handleMovement(s, 'BATHROOM', 'OUT')} className="flex-1 py-4 rounded-2xl font-black text-white text-xs shadow-lg bg-sky-600 shadow-sky-100 hover:bg-sky-700 active:scale-95 transition-all">AL BAÑO</button>
+                                                            <button onClick={() => handleMovement(s, 'NURSE', 'OUT')} className="flex-1 py-4 rounded-2xl font-black text-white text-[10px] shadow-lg bg-[#00cfb4] shadow-[#00cfb4]/30 hover:bg-[#00b099] active:scale-95 transition-all">ENFERMERÍA</button>
+                                                        </>
+                                                    )}
+                                                    {isBath && (
+                                                        <button onClick={() => handleMovement(s, 'BATHROOM', 'IN')} className="w-full py-4 rounded-2xl font-black text-white text-xs shadow-lg bg-rose-600 shadow-rose-200 hover:bg-rose-700 active:scale-95 transition-all">REGRESÓ DE BAÑO</button>
+                                                    )}
+                                                    {isNurse && (
+                                                        <div className="w-full py-4 rounded-2xl font-black text-[#00b099] text-xs text-center border-2 border-[#00cfb4]/30 bg-[#00cfb4]/10">ESPERANDO ADMIN</div>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )
+                                    })}
+                                </div>
+
+                                {/* HISTORIAL DEL DÍA PARA EL DOCENTE UNIFICADO */}
+                                {selClassId && (
+                                    <div className="mt-12 bg-white rounded-[3.5rem] p-6 md:p-10 border border-slate-100 shadow-sm space-y-6">
+                                        <div className="flex items-center gap-3 border-l-8 border-[#003d5b] pl-5">
+                                            <div>
+                                                <h3 className="text-lg font-black text-slate-800 uppercase italic leading-none">REPORTE DIARIO DE SALIDAS</h3>
+                                                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Alumnos que salieron al Baño o Enfermería hoy</p>
+                                            </div>
+                                        </div>
+                                        <div className="overflow-x-auto rounded-[2rem] border border-slate-50">
+                                            <table className="w-full text-left text-[11px]">
+                                                <thead className="bg-slate-50 uppercase text-slate-400 font-black">
+                                                    <tr>
+                                                        <th className="p-5">ESTUDIANTE</th>
+                                                        <th className="p-5 text-center">DESTINO</th>
+                                                        <th className="p-5 text-center">SALIÓ</th>
+                                                        <th className="p-5 text-center">REGRESÓ</th>
+                                                        <th className="p-5 text-right">MINS</th>
+                                                        <th className="p-5">MOTIVO (ENFERMERÍA)</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-50">
+                                                    {allTodayTrips.map((t, i) => (
+                                                        <tr key={i} className="hover:bg-slate-50/50">
+                                                            <td className="p-5 font-black uppercase text-slate-700">{t.name}</td>
+                                                            <td className="p-5 text-center">
+                                                                <span className={`px-3 py-1.5 rounded-full text-white text-[9px] font-black tracking-widest ${t.dest === 'BAÑO' ? 'bg-sky-500' : 'bg-[#00cfb4]'}`}>
+                                                                    {t.dest}
+                                                                </span>
+                                                            </td>
+                                                            <td className="p-5 font-mono text-center text-slate-400">{formatTime(t.start)}</td>
+                                                            <td className="p-5 text-center font-mono">{t.pending ? <span className="text-rose-500 font-black italic">FUERA</span> : formatTime(t.end)}</td>
+                                                            <td className="p-5 text-right font-black text-sky-700">{t.dur || 0}</td>
+                                                            <td className="p-5 text-slate-500 max-w-[200px] truncate" title={t.reason}>{t.reason || '---'}</td>
+                                                        </tr>
+                                                    ))}
+                                                    {allTodayTrips.length === 0 && (
+                                                        <tr><td colSpan="6" className="p-10 text-center text-slate-300 font-bold italic">Nadie ha salido hoy en este salón</td></tr>
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {view === 'nursing' && role === 'admin' && (
+                            <div className="space-y-8 animate-in fade-in duration-300">
+                                <div className="bg-[#00cfb4]/10 p-8 rounded-[3rem] border border-[#00cfb4]/30 shadow-sm">
+                                    <h2 className="font-black text-3xl text-[#00b099] uppercase italic tracking-tighter">SALA DE ENFERMERÍA</h2>
+                                    <p className="text-[10px] font-black text-[#00cfb4]/70 uppercase tracking-widest mt-1">Estudiantes esperando registro de regreso</p>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                                    {students.filter(s => s.status === 'NURSE').sort((a,b) => a.name.localeCompare(b.name)).map(s => (
+                                        <div key={s.id} className="p-7 rounded-[3rem] border-2 bg-white border-[#00cfb4]/30 shadow-xl shadow-[#00cfb4]/20 flex flex-col justify-between min-h-[200px]">
+                                            <div>
+                                                <div className="font-black text-2xl text-slate-800 uppercase tracking-tight break-words leading-none">{s.name}</div>
+                                                <div className="mt-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest flex flex-col gap-1">
+                                                    <span>SALÓN: <strong className="text-slate-600">{classMap[s.classId] || 'N/A'}</strong></span>
+                                                    <span>LLEGÓ: <strong className="text-[#00cfb4] font-mono">{formatTime(s.lastTime)}</strong></span>
+                                                </div>
+                                            </div>
+                                            <button onClick={() => setNurseModal({open:true, student: s})} className="w-full mt-6 py-4 rounded-2xl font-black text-white text-xs shadow-lg bg-[#00cfb4] shadow-[#00cfb4]/30 hover:bg-[#00b099] active:scale-95 transition-all">
+                                                REGISTRAR REGRESO
+                                            </button>
+                                        </div>
+                                    ))}
+                                    {students.filter(s => s.status === 'NURSE').length === 0 && (
+                                        <div className="col-span-full py-24 text-center text-slate-300 font-black uppercase tracking-[0.2em] border-4 border-dashed border-slate-100 rounded-[3rem]">No hay estudiantes en enfermería</div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {view === 'reports' && role === 'admin' && (
+                            <div className="space-y-6 animate-in slide-in-from-bottom duration-300">
+                                <div className="bg-white p-6 rounded-[2.5rem] shadow-sm border border-slate-100 flex flex-col lg:flex-row items-center gap-4">
+                                    <div className="flex bg-slate-100 p-1.5 rounded-2xl w-full lg:w-auto">
+                                        <button onClick={() => setReportCategory('bathroom')} className={`px-8 py-3 rounded-xl font-black text-[10px] uppercase transition-all ${reportCategory === 'bathroom' ? 'bg-white text-sky-600 shadow-md' : 'text-slate-400'}`}>BAÑO</button>
+                                        <button onClick={() => setReportCategory('nursing')} className={`px-8 py-3 rounded-xl font-black text-[10px] uppercase transition-all ${reportCategory === 'nursing' ? 'bg-white text-[#00cfb4] shadow-md' : 'text-slate-400'}`}>ENFERMERÍA</button>
+                                    </div>
+                                    <div className="flex bg-slate-100 p-1.5 rounded-2xl w-full lg:w-auto">
+                                        <button onClick={() => setReportTab('daily')} className={`px-8 py-3 rounded-xl font-black text-[10px] uppercase transition-all ${reportTab === 'daily' ? 'bg-white text-[#003d5b] shadow-md' : 'text-slate-400'}`}>HOY</button>
+                                        <button onClick={() => setReportTab('monthly')} className={`px-8 py-3 rounded-xl font-black text-[10px] uppercase transition-all ${reportTab === 'monthly' ? 'bg-white text-[#003d5b] shadow-md' : 'text-slate-400'}`}>MES</button>
+                                    </div>
+                                    <select className="flex-1 w-full p-3 border-2 border-slate-50 rounded-xl bg-slate-50 font-black text-[10px] uppercase text-slate-800 focus:outline-none" value={selClassId} onChange={e => setSelClassId(e.target.value)}>
+                                        <option value="">TODAS LAS AULAS</option>
+                                        {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                    </select>
+                                    <div className="flex gap-2 w-full lg:w-auto justify-end no-pdf">
+                                        <button onClick={() => {
+                                            const isNurse = reportCategory === 'nursing';
+                                            let csv = isNurse ? "FECHA,AULA,ALUMNO,SALIDA,REGRESO,MINS,MOTIVO\n" : "FECHA,AULA,ALUMNO,SALIDA,REGRESO,MINS\n";
+                                            activeTrips.filter(t => !selClassId || t.classId === selClassId).forEach(t => {
+                                                const row = `${formatDate(t.start)},${classMap[t.classId] || '---'},${t.name},${formatTime(t.start)},${t.pending ? 'FUERA' : formatTime(t.end)},${t.dur || 0}`;
+                                                csv += isNurse ? `${row},"${t.reason || ''}"\n` : `${row}\n`;
+                                            });
+                                            const link = document.createElement("a"); link.setAttribute("href", encodeURI("data:text/csv;charset=utf-8," + csv)); link.setAttribute("download", `Reporte_${reportCategory}_${reportTab}.csv`); link.click();
+                                        }} className="bg-emerald-600 text-white px-6 py-3 rounded-xl font-black text-[10px] uppercase shadow-lg shadow-emerald-50 hover:bg-emerald-700 transition-all">EXCEL</button>
+                                        <button onClick={() => {
+                                            const opt = { margin: 0.5, filename: `Reporte_${reportCategory}_${reportTab}.pdf`, html2canvas: { scale: 2 }, jsPDF: { unit: 'in', format: 'letter', orientation: 'landscape' } };
+                                            html2pdf().set(opt).from(reportRef.current).save();
+                                        }} className="bg-rose-600 text-white px-6 py-3 rounded-xl font-black text-[10px] uppercase shadow-lg shadow-rose-50 hover:bg-rose-700 transition-all">PDF</button>
+                                    </div>
+                                </div>
+
+                                <div className="bg-white p-6 md:p-10 rounded-[3.5rem] shadow-sm border border-slate-100 space-y-10 overflow-hidden" ref={reportRef}>
+                                    <div className="border-b pb-6 flex justify-between items-end">
+                                        <div>
+                                            <h2 className={`font-black text-3xl md:text-4xl uppercase italic tracking-tighter leading-none ${reportCategory === 'nursing' ? 'text-[#00b099]' : 'text-[#003d5b]'}`}>
+                                                {reportCategory === 'nursing' ? 'REPORTE ENFERMERÍA' : 'REPORTE BAÑO'} - {reportTab === 'daily' ? 'DIARIO' : 'MENSUAL'}
+                                            </h2>
+                                            <p className="text-[11px] font-black text-slate-300 uppercase tracking-[0.4em] mt-3">{formatDate(new Date())}</p>
+                                        </div>
+                                        {selClassId && <div className="bg-sky-50 text-[#003d5b] px-5 py-2 rounded-2xl text-[10px] font-black uppercase ring-1 ring-sky-100 hidden md:block">{classMap[selClassId]}</div>}
+                                    </div>
+
+                                    <div className="space-y-4">
+                                        <h3 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] border-l-4 border-sky-500 pl-4">RESUMEN POR ESTUDIANTE</h3>
+                                        <div className="overflow-x-auto rounded-[2rem] border border-slate-50">
+                                            <table className="w-full text-left text-sm">
+                                                <thead className="bg-slate-50 uppercase text-[10px] text-slate-400 font-black">
+                                                    <tr><th className="p-5">SALÓN</th><th className="p-5">ALUMNO</th><th className="p-5 text-center">VISITAS</th><th className="p-5 text-right">TOTAL MINS</th></tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-50">
+                                                    {activeSummary.filter(s => !selClassId || s.classId === selClassId).map((s,i) => (
+                                                        <tr key={i} className="hover:bg-slate-50/50">
+                                                            <td className="p-5 text-slate-400 font-bold text-[10px] uppercase">{classMap[s.classId] || '---'}</td>
+                                                            <td className="p-5 font-black uppercase text-slate-700">{s.name}</td>
+                                                            <td className="p-5 text-center font-black text-sky-600">{s.count}</td>
+                                                            <td className="p-5 text-right font-black text-orange-500">{s.mins} MIN</td>
+                                                        </tr>
+                                                    ))}
+                                                    {activeSummary.filter(s => !selClassId || s.classId === selClassId).length === 0 && (
+                                                        <tr><td colSpan="4" className="p-8 text-center text-slate-300 font-bold italic">No hay datos para mostrar</td></tr>
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-4 pt-8 border-t border-slate-50">
+                                        <h3 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.2em] border-l-4 border-slate-200 pl-4">DETALLE DE MOVIMIENTOS</h3>
+                                        <div className="overflow-x-auto rounded-[2rem] border border-slate-50">
+                                            <table className="w-full text-left text-[11px]">
+                                                <thead className="bg-slate-50 uppercase text-slate-400 font-black">
+                                                    <tr>
+                                                        <th className="p-5">FECHA</th><th className="p-5">SALÓN</th><th className="p-5">ALUMNO</th>
+                                                        <th className="p-5 text-center">SALIDA</th><th className="p-5 text-center">REGRESO</th><th className="p-5 text-right">MINS</th>
+                                                        {reportCategory === 'nursing' && <th className="p-5">MOTIVO DE VISITA</th>}
+                                                        <th className="p-5 text-center no-pdf">ACCIÓN</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-50">
+                                                    {activeTrips.filter(t => reportTab === 'monthly' || formatDate(t.start) === formatDate(new Date())).filter(t => !selClassId || t.classId === selClassId).map((t,i) => (
+                                                        <tr key={i} className="hover:bg-slate-50/50">
+                                                            <td className="p-5 text-slate-300 font-bold">{formatDate(t.start)}</td>
+                                                            <td className="p-5 text-slate-400 font-bold uppercase">{classMap[t.classId] || '---'}</td>
+                                                            <td className="p-5 font-black uppercase text-slate-700">{t.name}</td>
+                                                            <td className="p-5 font-mono text-center text-slate-500">{formatTime(t.start)}</td>
+                                                            <td className="p-5 text-center font-mono">{t.pending ? <span className="text-rose-500 font-black italic animate-pulse">FUERA</span> : formatTime(t.end)}</td>
+                                                            <td className="p-5 text-right font-black text-[#003d5b]">{t.dur || 0}</td>
+                                                            {reportCategory === 'nursing' && <td className="p-5 text-slate-500 max-w-[200px] truncate" title={t.reason}>{t.reason || '---'}</td>}
+                                                            <td className="p-5 text-center no-pdf">
+                                                                <button onClick={() => setModal({open:true, title:'ELIMINAR REGISTRO', color: 'bg-rose-600', text:`¿Deseas eliminar este registro de ${t.name}?`, action: async() => {
+                                                                    const b = writeBatch(db); 
+                                                                    const coll = reportCategory === 'nursing' ? 'nurse_logs' : 'logs';
+                                                                    if(t.outId) b.delete(doc(db, getCollectionPath(coll), t.outId)); 
+                                                                    if(t.inId) b.delete(doc(db, getCollectionPath(coll), t.inId));
+                                                                    b.update(doc(db, getCollectionPath('students'), t.sid), { status: 'IN', lastTime: null });
+                                                                    await b.commit(); setModal({...modal, open:false});
+                                                                }})} className="text-rose-300 hover:text-rose-600 transition-all">🗑️</button>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                    {activeTrips.filter(t => reportTab === 'monthly' || formatDate(t.start) === formatDate(new Date())).filter(t => !selClassId || t.classId === selClassId).length === 0 && (
+                                                        <tr><td colSpan={reportCategory === 'nursing' ? "8" : "7"} className="p-10 text-center text-slate-300 font-bold italic">No hay registros para mostrar</td></tr>
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {view === 'setup' && role === 'admin' && (
+                            <div className="grid md:grid-cols-2 gap-8 text-left animate-in fade-in zoom-in duration-300">
+                                <div className="bg-white p-8 rounded-[3rem] border border-slate-100 shadow-sm space-y-6">
+                                    <h2 className="font-black text-[#003d5b] uppercase italic px-2 tracking-tighter text-xl">Gestión de Aulas</h2>
+                                    <div className="flex gap-2">
+                                        <input className="flex-1 border-2 p-4 rounded-2xl font-bold uppercase focus:border-[#003d5b] outline-none" placeholder="NOMBRE SALÓN..." value={newClassName} onChange={e => setNewClassName(e.target.value)} />
+                                        <button onClick={async () => {
+                                            if (!newClassName.trim()) return;
+                                            await addDoc(collection(db, getCollectionPath('classes')), { name: newClassName.trim().toUpperCase(), createdAt: serverTimestamp() });
+                                            setNewClassName('');
+                                        }} className="bg-sky-600 text-white px-10 rounded-2xl font-black text-2xl shadow-lg hover:bg-sky-700 transition-all active:scale-90">+</button>
+                                    </div>
+                                    <div className="space-y-2 max-h-96 overflow-y-auto pr-2 custom-scrollbar">
+                                        {classes.map(c => (
+                                            <div key={c.id} className="flex justify-between p-5 bg-slate-50 rounded-[2rem] border border-slate-100">
+                                                {editingId === c.id ? (
+                                                    <input autoFocus className="bg-white border-2 px-3 py-1 rounded-xl w-2/3 uppercase font-bold text-xs" defaultValue={c.name} onBlur={(e) => { updateDoc(doc(db, getCollectionPath('classes'), c.id), {name: e.target.value.toUpperCase()}); setEditingId(null); }} />
+                                                ) : <span className="font-black text-slate-700 uppercase text-xs tracking-tight">{c.name}</span>}
+                                                <div className="flex gap-5">
+                                                    <button onClick={() => setEditingId(c.id)} className="text-sky-400 hover:text-sky-600">✎</button>
+                                                    <button onClick={() => setModal({open:true, title:'ELIMINAR AULA', color: 'bg-rose-600', text:`¿Borrar el salón ${c.name}?`, action: async() => {
+                                                        const b = writeBatch(db); students.filter(s => s.classId === c.id).forEach(s => b.update(doc(db, getCollectionPath('students'), s.id), {classId: ''}));
+                                                        b.delete(doc(db, getCollectionPath('classes'), c.id)); await b.commit(); setModal({...modal, open:false});
+                                                    }})} className="text-rose-300 hover:text-rose-600">🗑️</button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div className="bg-white p-8 rounded-[3rem] border border-slate-100 shadow-sm space-y-6">
+                                    <h2 className="font-black text-[#003d5b] uppercase italic px-2 tracking-tighter text-xl">Carga Estudiantes</h2>
+                                    <select className="w-full border-2 p-4 rounded-2xl font-black bg-slate-50 focus:outline-none focus:border-[#003d5b] uppercase text-xs" value={bulkTargetClass} onChange={e => setBulkTargetClass(e.target.value)}>
+                                        <option value="">-- ELIGE EL SALÓN --</option>
+                                        {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                    </select>
+                                    <textarea className="w-full h-44 border-2 p-4 rounded-2xl font-mono text-xs uppercase focus:outline-none focus:border-[#003d5b]" placeholder="PEGA LA LISTA AQUÍ..." value={bulkStudentList} onChange={e => setBulkStudentList(e.target.value)}></textarea>
+                                    <button onClick={async () => {
+                                        if (!bulkStudentList.trim() || !bulkTargetClass) return;
+                                        const names = bulkStudentList.split('\n').filter(n => n.trim());
+                                        const b = writeBatch(db);
+                                        names.forEach(n => b.set(doc(db, getCollectionPath('students'), crypto.randomUUID()), {name: n.trim().toUpperCase(), classId: bulkTargetClass, status:'IN', createdAt: serverTimestamp()}));
+                                        await b.commit(); setBulkStudentList('');
+                                    }} className="w-full bg-[#003d5b] text-white py-5 rounded-[2rem] font-black uppercase shadow-2xl active:scale-95">SUBIR LISTA</button>
+                                    
+                                    <div className="mt-8 pt-8 border-t border-slate-100 max-h-60 overflow-y-auto pr-2 custom-scrollbar">
+                                        <p className="text-[10px] font-black text-slate-300 uppercase tracking-widest mb-4">MIEMBROS ACTUALES:</p>
+                                        {students.filter(s => s.classId === bulkTargetClass).sort((a,b)=>a.name.localeCompare(b.name)).map(s => (
+                                            <div key={s.id} className="flex justify-between p-4 bg-slate-50 rounded-2xl text-[10px] font-black uppercase mb-2 border border-slate-100 group">
+                                                <span className="truncate pr-2 text-slate-600">{s.name}</span>
+                                                <button onClick={() => setModal({open:true, title:'BORRAR ALUMNO', color: 'bg-rose-600', text:`¿Deseas eliminar permanentemente a ${s.name}?`, action: async() => { await deleteDoc(doc(db, getCollectionPath('students'), s.id)); setModal({...modal, open:false}); }})} className="text-rose-400 group-hover:text-rose-600">QUITAR</button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+                    <footer className="p-12 text-center text-[9px] font-black uppercase text-slate-300 tracking-[0.6em]">SISTEMA MULTIMODULAR v5.1</footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
